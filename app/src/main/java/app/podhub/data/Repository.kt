@@ -12,6 +12,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import app.podhub.feed.FeedParser
 import app.podhub.feed.ParsedEpisode
+import app.podhub.feed.ParsedFeed
+import java.text.SimpleDateFormat
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -20,6 +23,9 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** L'URL renvoie une page web : on retente alors avec yt-dlp. */
+class NotAFeedException : IOException("Cette URL est une page web, pas un flux RSS")
 
 class Repository(private val context: Context, val db: AppDatabase) {
 
@@ -33,10 +39,11 @@ class Repository(private val context: Context, val db: AppDatabase) {
         const val YT_SINGLES_URL = "podhub://youtube/videos"
         const val ODEON_LIBRARY_URL = "podhub://od3on/bibliotheque"
         const val ODYSEE_SINGLES_URL = "podhub://odysee/videos"
+        const val WEB_SINGLES_URL = "podhub://web/videos"
 
         /** Épisodes qu'il faut convertir en MP3 avant lecture (pas de fichier audio direct). */
         fun mustDownloadFirst(p: Podcast, mediaUrl: String) =
-            p.type == SourceType.YOUTUBE || ".m3u8" in mediaUrl ||
+            p.type == SourceType.YOUTUBE || p.type == SourceType.WEB || ".m3u8" in mediaUrl ||
                 (p.type == SourceType.ODYSEE && "/\$/rss/media/" !in mediaUrl)
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36"
@@ -63,10 +70,17 @@ class Repository(private val context: Context, val db: AppDatabase) {
             if (type == SourceType.ODYSEE || "odysee.com/" in url) {
                 return@withContext addOdysee(url)
             }
+            if (type == SourceType.WEB) return@withContext addWeb(url)
             db.podcasts().byUrl(url)?.let { return@withContext it.id }
             val probe = Podcast(type = type, title = "", feedUrl = url,
                 username = user?.takeIf { it.isNotBlank() }, password = pass?.takeIf { it.isNotBlank() })
-            val feed = fetchFeed(probe)
+            val feed = try {
+                fetchFeed(probe)
+            } catch (e: Exception) {
+                // Pas un flux RSS (page web, XML invalide) : on tente les ~1800 sites gérés par yt-dlp.
+                val notAFeed = e is NotAFeedException || e is org.xmlpull.v1.XmlPullParserException
+                if (type == SourceType.RSS && notAFeed) return@withContext addWeb(url) else throw e
+            }
             val id = db.podcasts().insert(
                 probe.copy(
                     title = feed.title, description = feed.description, author = feed.author,
@@ -159,32 +173,95 @@ class Repository(private val context: Context, val db: AppDatabase) {
     private suspend fun fetchMembersOnly(feedUrl: String): List<ParsedEpisode> {
         val channelId = Regex("""channel_id=(UC[\w-]{22})""").find(feedUrl)?.groupValues?.get(1) ?: return emptyList()
         val cookies = YoutubeAuth.cookieFile(context) ?: return emptyList()
-        (context.applicationContext as PodHubApp).ytdlReady.await()
         return runCatching {
-            val req = YoutubeDLRequest("https://www.youtube.com/playlist?list=UUMO${channelId.substring(2)}").apply {
-                addOption("--flat-playlist")
-                addOption("-J")
-                addOption("--playlist-end", "30")
-                addOption("--no-warnings")
-                addOption("--cookies", cookies.absolutePath)
-            }
-            val entries = JSONObject(YoutubeDL.getInstance().execute(req).out).optJSONArray("entries") ?: JSONArray()
-            val now = System.currentTimeMillis()
-            (0 until entries.length()).mapNotNull { i ->
-                val e = entries.getJSONObject(i)
-                val vid = e.optString("id").takeIf { it.length == 11 } ?: return@mapNotNull null
-                val ts = e.optLong("timestamp", 0).takeIf { it > 0 }?.times(1000)
-                ParsedEpisode(
-                    guid = vid,
-                    title = "🔒 " + e.optString("title", "Vidéo membres"),
-                    description = e.optString("description").takeIf { it.isNotBlank() },
-                    pubDate = ts ?: (now - i * 60_000L), // pas de date en mode rapide : on garde l'ordre
-                    mediaUrl = "https://www.youtube.com/watch?v=$vid",
-                    durationMs = (e.optDouble("duration", 0.0) * 1000).toLong(),
-                    imageUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
-                )
-            }
+            val json = ytdlpJson("https://www.youtube.com/playlist?list=UUMO${channelId.substring(2)}", cookies)
+            json.toFeed("").episodes
+                .filter { it.guid.length == 11 } // même guid que le flux Atom : pas de doublon
+                .map { it.copy(title = "🔒 " + it.title, imageUrl = "https://i.ytimg.com/vi/${it.guid}/hqdefault.jpg") }
         }.getOrElse { emptyList() } // pas membre de cette chaîne : rien à ajouter
+    }
+
+    // ---------- Autres sites vidéo (yt-dlp : Dailymotion, Vimeo, Twitch, SoundCloud, Rumble…) ----------
+
+    /**
+     * Lien quelconque : yt-dlp dit s'il s'agit d'une chaîne/playlist (=> abonnement, rafraîchi via
+     * yt-dlp) ou d'une vidéo (=> bibliothèque « Vidéos (autres sites) » + conversion MP3).
+     */
+    private suspend fun addWeb(url: String): Long {
+        db.podcasts().byUrl(url)?.let { return it.id }
+        val json = ytdlpJson(url)
+        val now = System.currentTimeMillis()
+        if (json.has("entries")) {
+            val feed = json.toFeed(url)
+            val id = db.podcasts().insert(Podcast(
+                type = SourceType.WEB, title = feed.title, feedUrl = url, author = feed.author,
+                description = feed.description, imageUrl = feed.imageUrl, lastRefreshed = now,
+            ))
+            insertEpisodes(id, feed.episodes)
+            return id
+        }
+        val lib = virtualPodcast(WEB_SINGLES_URL, SourceType.WEB, "Vidéos (autres sites)")
+        val ep = json.toEpisode(0, now)?.copy(pubDate = now, description = "${json.s("extractor_key") ?: "Web"} · $url")
+            ?: throw IOException("Aucune vidéo trouvée à cette adresse")
+        insertEpisodes(lib.id, listOf(ep))
+        val epId = db.episodes().episodesOf(lib.id).first { it.guid == ep.guid }.id
+        DownloadWorker.enqueue(context, epId)
+        return lib.id
+    }
+
+    /** Métadonnées yt-dlp (sans télécharger) ; pour une chaîne, ses 30 dernières vidéos. */
+    private suspend fun ytdlpJson(url: String, cookies: File? = null): JSONObject {
+        (context.applicationContext as PodHubApp).ytdlReady.await()
+        val req = YoutubeDLRequest(url).apply {
+            addOption("--flat-playlist")
+            addOption("-J")
+            addOption("--playlist-end", "30")
+            addOption("--no-warnings")
+            cookies?.let { addOption("--cookies", it.absolutePath) }
+        }
+        val out = try {
+            YoutubeDL.getInstance().execute(req).out
+        } catch (e: Exception) {
+            val msg = DownloadWorker.cleanYtDlpError(e).message.orEmpty()
+            throw IOException(if ("Unsupported URL" in msg) "Ce site n'est pas pris en charge" else msg)
+        }
+        return JSONObject(out)
+    }
+
+    private fun JSONObject.s(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun JSONObject.thumb(): String? = s("thumbnail")?.takeIf { it.startsWith("http") }
+        ?: optJSONArray("thumbnails")?.let { a ->
+            (a.length() - 1 downTo 0).firstNotNullOfOrNull { i -> a.optJSONObject(i)?.s("url")?.takeIf { it.startsWith("http") } }
+        }
+
+    private fun JSONObject.toEpisode(index: Int, now: Long): ParsedEpisode? {
+        val page = (s("webpage_url") ?: s("url"))?.takeIf { it.startsWith("http") } ?: return null
+        val date = optLong("timestamp", 0).takeIf { it > 0 }?.times(1000)
+            ?: s("upload_date")?.let { runCatching { SimpleDateFormat("yyyyMMdd", Locale.US).parse(it)!!.time }.getOrNull() }
+        return ParsedEpisode(
+            guid = s("id") ?: page,
+            title = s("title") ?: "Vidéo",
+            description = s("description"),
+            pubDate = date ?: (now - index * 60_000L), // pas toujours de date en mode rapide : on garde l'ordre
+            mediaUrl = page,
+            durationMs = (optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0).times(1000).toLong(),
+            imageUrl = thumb(),
+        )
+    }
+
+    private fun JSONObject.toFeed(url: String): ParsedFeed {
+        val now = System.currentTimeMillis()
+        val entries = optJSONArray("entries") ?: JSONArray()
+        val episodes = (0 until entries.length()).mapNotNull { entries.optJSONObject(it)?.toEpisode(it, now) }
+        return ParsedFeed(
+            title = s("title") ?: s("uploader") ?: url,
+            description = s("description"),
+            author = s("uploader") ?: s("extractor_key"),
+            imageUrl = thumb() ?: episodes.firstOrNull()?.imageUrl,
+            episodes = episodes,
+        )
     }
 
     private fun resolveChannelId(url: String): String {
@@ -240,7 +317,7 @@ class Repository(private val context: Context, val db: AppDatabase) {
     }
 
     suspend fun refresh(p: Podcast): List<Long> = withContext(Dispatchers.IO) {
-        val feed = fetchFeed(p)
+        val feed = if (p.type == SourceType.WEB) ytdlpJson(p.feedUrl).toFeed(p.feedUrl) else fetchFeed(p)
         db.podcasts().update(p.copy(
             title = feed.title.ifBlank { p.title },
             imageUrl = p.imageUrl ?: feed.imageUrl,
@@ -273,7 +350,7 @@ class Repository(private val context: Context, val db: AppDatabase) {
         if (!resp.isSuccessful) throw IOException("Erreur HTTP ${resp.code}")
         val body = resp.body ?: throw IOException("Réponse vide")
         val type = body.contentType()?.toString().orEmpty()
-        if ("html" in type) throw IOException("Cette URL est une page web, pas un flux RSS")
+        if ("html" in type) throw NotAFeedException()
         FeedParser.parse(body.byteStream())
     }
 

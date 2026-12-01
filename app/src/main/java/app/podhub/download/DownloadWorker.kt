@@ -38,6 +38,15 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             WorkManager.getInstance(context).enqueueUniqueWork("dl-$episodeId", ExistingWorkPolicy.KEEP, req)
         }
 
+        /** yt-dlp renvoie tout stderr (avertissements compris) : on ne garde que les lignes ERROR. */
+        fun cleanYtDlpError(e: Exception): Exception {
+            val lines = e.message.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val msg = lines.filter { it.startsWith("ERROR") }.joinToString("\n").ifEmpty {
+                lines.lastOrNull { !it.startsWith("WARNING") } ?: lines.lastOrNull() ?: "Erreur yt-dlp"
+            }
+            return Exception(msg.removePrefix("ERROR: ").take(300))
+        }
+
         fun cancel(context: Context, episodeId: Long) {
             WorkManager.getInstance(context).cancelUniqueWork("dl-$episodeId")
             runCatching { YoutubeDL.getInstance().destroyProcessById("dl-$episodeId") }
@@ -63,7 +72,9 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             }
             // YouTube, Odysee (vidéos : on ne garde que l'audio) et les flux HLS passent par
             // yt-dlp + ffmpeg ; le reste en HTTP direct.
-            val file = if (p.type == SourceType.YOUTUBE || p.type == SourceType.ODYSEE || ".m3u8" in ep.mediaUrl) {
+            val viaYtDlp = p.type == SourceType.YOUTUBE || p.type == SourceType.ODYSEE ||
+                p.type == SourceType.WEB || ".m3u8" in ep.mediaUrl
+            val file = if (viaYtDlp) {
                 downloadWithYtDlp(id, ep.mediaUrl, ep.title, headers)
             } else {
                 downloadHttp(id, ep.mediaUrl, ep.title, headers)
@@ -132,15 +143,6 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 throw cleanYtDlpError(e2)
             }
         }
-    }
-
-    /** yt-dlp renvoie tout stderr (avertissements compris) : on ne garde que les lignes ERROR. */
-    private fun cleanYtDlpError(e: Exception): Exception {
-        val lines = e.message.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val msg = lines.filter { it.startsWith("ERROR") }.joinToString("\n").ifEmpty {
-            lines.lastOrNull { !it.startsWith("WARNING") } ?: lines.lastOrNull() ?: "Erreur yt-dlp"
-        }
-        return Exception(msg.removePrefix("ERROR: ").take(300))
     }
 
     private fun runYtDlp(id: Long, url: String, title: String, headers: Map<String, String>, extractorArgs: String?): File {

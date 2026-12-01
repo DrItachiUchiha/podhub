@@ -15,8 +15,8 @@ android {
         applicationId = "app.podhub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         // yt-dlp/ffmpeg embarquent du natif : on limite aux architectures utiles.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

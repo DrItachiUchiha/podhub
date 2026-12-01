@@ -185,6 +185,7 @@ private fun AddSourceDialog(
                     SourceType.PATREON -> "Sur patreon.com : page du créateur → onglet « Audio » ou menu ⋯ → « Obtenir le lien RSS ». Copie ce lien privé ici. Ne le partage pas : il te donne accès à ton abonnement."
                     SourceType.YOUTUBE -> "Colle le lien d'une chaîne (youtube.com/@nom), d'une playlist ou d'une vidéo. Les vidéos sont converties en MP3 sur le téléphone. Astuce : « Partager » depuis l'appli YouTube vers PodHub marche aussi."
                     SourceType.ODYSEE -> "Colle le lien d'une chaîne (odysee.com/@nom:x) pour recevoir ses nouvelles vidéos, ou d'une vidéo précise. Les vidéos sont converties en MP3 au téléchargement ; celles des chaînes peuvent aussi s'écouter en direct. « Partager » depuis l'appli Odysee vers PodHub marche aussi."
+                    SourceType.WEB -> "Colle le lien d'une vidéo ou d'une chaîne/playlist sur n'importe quel site vidéo ou audio : Dailymotion, Vimeo, Twitch, SoundCloud, Rumble, Arte, France TV, Bandcamp… (plus de 1 800 sites). Une chaîne devient un abonnement, une vidéo est convertie en MP3. Les sites protégés (Netflix, Disney+…) ne marchent pas."
                     SourceType.ODEON -> "Od3on n'a pas de flux RSS. Ouvre od3on dans PodHub, connecte-toi, puis ouvre un post : le bouton en bas récupère l'audio de la page."
                 }
                 Text(help, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -199,6 +200,7 @@ private fun AddSourceDialog(
                         label = { Text(when (type) {
                             SourceType.YOUTUBE -> "Lien YouTube"
                             SourceType.ODYSEE -> "Lien Odysee"
+                            SourceType.WEB -> "Lien de la vidéo ou de la chaîne"
                             else -> "URL du flux"
                         }) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),

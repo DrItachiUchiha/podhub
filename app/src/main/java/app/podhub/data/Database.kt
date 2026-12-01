@@ -9,7 +9,8 @@ enum class SourceType(val label: String) {
     PATREON("Patreon"),
     ODEON("Od3on"),
     YOUTUBE("YouTube"),
-    ODYSEE("Odysee");
+    ODYSEE("Odysee"),
+    WEB("Autres sites");
 }
 
 enum class DownloadState { NONE, QUEUED, DOWNLOADING, DONE, FAILED }

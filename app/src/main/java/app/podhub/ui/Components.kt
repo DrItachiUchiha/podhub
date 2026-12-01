@@ -30,10 +30,11 @@ fun SourceType.icon(): ImageVector = when (this) {
     SourceType.ODEON -> Icons.Filled.Language
     SourceType.YOUTUBE -> Icons.Filled.SmartDisplay
     SourceType.ODYSEE -> Icons.Filled.OndemandVideo
+    SourceType.WEB -> Icons.Filled.VideoLibrary
 }
 
 /** Sources vidéo : l'épisode est converti en MP3 au téléchargement. */
-val SourceType.isVideo get() = this == SourceType.YOUTUBE || this == SourceType.ODYSEE
+val SourceType.isVideo get() = this == SourceType.YOUTUBE || this == SourceType.ODYSEE || this == SourceType.WEB
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0) return ""
