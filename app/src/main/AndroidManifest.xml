@@ -12,7 +12,7 @@
 
     <application
         android:name=".PodHubApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher"
         android:label="PodHub"

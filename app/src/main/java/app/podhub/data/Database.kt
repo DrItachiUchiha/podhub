@@ -122,6 +122,9 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE podcastId = :podcastId")
     suspend fun episodesOf(podcastId: Long): List<Episode>
 
+    @Query("SELECT * FROM episodes WHERE downloadState = 'DONE' AND localPath IS NOT NULL")
+    suspend fun downloaded(): List<Episode>
+
     @Query("SELECT guid FROM episodes WHERE podcastId = :podcastId")
     suspend fun guids(podcastId: Long): List<String>
 

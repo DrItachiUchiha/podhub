@@ -44,6 +44,7 @@ fun HomeScreen(
     var showAdd by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val encrypt by vm.encryptDownloads.collectAsStateWithLifecycle()
     val player by vm.player.state.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -61,6 +62,12 @@ fun HomeScreen(
                                 text = { Text("Compte YouTube (vidéos membres)") },
                                 leadingIcon = { Icon(Icons.Filled.AccountCircle, null) },
                                 onClick = { menu = false; onOpenYoutubeAccount() })
+                            DropdownMenuItem(
+                                text = { Text("Chiffrer les téléchargements") },
+                                leadingIcon = { Icon(Icons.Filled.Lock, null) },
+                                trailingIcon = { Switch(checked = encrypt, onCheckedChange = null) },
+                                enabled = !busy,
+                                onClick = { menu = false; vm.setEncryptDownloads(!encrypt) })
                             DropdownMenuItem(
                                 text = { Text("Mettre à jour yt-dlp") },
                                 leadingIcon = { Icon(Icons.Filled.SystemUpdate, null) },

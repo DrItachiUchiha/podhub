@@ -34,4 +34,11 @@ APK : `app/build/outputs/apk/debug/app-debug.apk`
 
 - Télécharger depuis YouTube est contraire à ses CGU : usage personnel uniquement.
 - La capture od3on dépend de la façon dont le site sert ses médias ; les lecteurs protégés par DRM ne sont pas récupérables.
-- Les identifiants des flux privés sont stockés en clair dans la base locale de l'appli.
+- Les cookies od3on et Google gérés par le navigateur intégré (WebView) restent dans l'espace privé de l'appli, sans chiffrement supplémentaire.
+
+## Sécurité des données
+
+- Fichiers téléchargés dans l'espace privé de l'appli (invisibles en USB / gestionnaire de fichiers).
+- Chiffrés par défaut (Tink, AES-256-GCM en flux segmenté), déchiffrés à la volée à la lecture ; interrupteur dans le menu ⋯. Clé maîtresse dans Android Keystore : désinstaller l'appli rend les fichiers illisibles (ils se retéléchargent).
+- Mots de passe des flux et cookies YouTube importés chiffrés (AES-256-GCM) ; les cookies ne sont écrits en clair que le temps d'un appel à yt-dlp.
+- Sauvegarde automatique Android désactivée.

@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import app.podhub.crypto.Vault
 import app.podhub.data.AppDatabase
 import app.podhub.data.Repository
 import app.podhub.download.RefreshWorker
@@ -27,8 +28,11 @@ class PodHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Vault.init(this)
         repo = Repository(this, AppDatabase.create(this))
         player = PlayerController(this, repo, appScope)
+        // Fichiers des anciennes versions => espace privé + chiffrement ; mots de passe => chiffrés.
+        appScope.launch(Dispatchers.IO) { repo.reconcileStorage() }
 
         appScope.launch(Dispatchers.IO) {
             try {

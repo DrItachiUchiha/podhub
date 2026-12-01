@@ -31,6 +31,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toast(msg: String) { _messages.tryEmit(msg) }
 
+    private val _encrypt = MutableStateFlow(repo.encryptDownloads)
+    val encryptDownloads = _encrypt.asStateFlow()
+
+    /** Bascule le réglage et convertit tout de suite les fichiers déjà téléchargés. */
+    fun setEncryptDownloads(on: Boolean) =
+        work(if (on) "Téléchargements chiffrés" else "Téléchargements déchiffrés") {
+            repo.encryptDownloads = on
+            _encrypt.value = on
+            repo.reconcileStorage()
+        }
+
     fun podcast(id: Long) = repo.db.podcasts().observe(id)
     fun episodesOf(id: Long) = repo.db.episodes().observeForPodcast(id)
     fun episode(id: Long) = repo.db.episodes().observeWithPodcast(id)

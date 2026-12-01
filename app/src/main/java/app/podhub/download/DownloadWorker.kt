@@ -79,7 +79,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             } else {
                 downloadHttp(id, ep.mediaUrl, ep.title, headers)
             }
-            repo.db.episodes().setDownloaded(id, file.absolutePath)
+            repo.db.episodes().setDownloaded(id, repo.storeDownloaded(file).absolutePath)
             Result.success()
         } catch (e: Exception) {
             if (isStopped) {
@@ -146,12 +146,20 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     private fun runYtDlp(id: Long, url: String, title: String, headers: Map<String, String>, extractorArgs: String?): File {
+        // Compte YouTube connecté => accès aux vidéos membres / achetées (cookies en clair le temps de l'appel).
+        return if ("youtu" in url) {
+            YoutubeAuth.withCookieFile(applicationContext) { runYtDlp(id, url, title, headers, extractorArgs, it) }
+        } else runYtDlp(id, url, title, headers, extractorArgs, null)
+    }
+
+    private fun runYtDlp(
+        id: Long, url: String, title: String, headers: Map<String, String>, extractorArgs: String?, cookies: File?,
+    ): File {
         val dir = repo.downloadDir()
         val request = YoutubeDLRequest(url).apply {
             headers.forEach { (k, v) -> addOption("--add-header", "$k:$v") }
             extractorArgs?.let { addOption("--extractor-args", it) }
-            // Compte YouTube connecté => accès aux vidéos membres / achetées.
-            if ("youtu" in url) YoutubeAuth.cookieFile(applicationContext)?.let { addOption("--cookies", it.absolutePath) }
+            cookies?.let { addOption("--cookies", it.absolutePath) }
             addOption("--no-warnings")
             addOption("-x")
             addOption("--audio-format", "mp3")

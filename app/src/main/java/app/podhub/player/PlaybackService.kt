@@ -31,7 +31,9 @@ class PlaybackService : MediaSessionService() {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(Repository.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-        val withHeaders = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
+        // Fichiers téléchargés chiffrés (.enc) => déchiffrés à la volée ; le reste passe normalement.
+        val sources = PodhubDataSource.Factory(DefaultDataSource.Factory(this, http))
+        val withHeaders = ResolvingDataSource.Factory(sources) { spec ->
             StreamHeaders.byUrl[spec.uri.toString()]?.let { spec.withAdditionalHeaders(it) } ?: spec
         }
         val player = ExoPlayer.Builder(this)

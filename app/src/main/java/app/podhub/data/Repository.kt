@@ -3,6 +3,8 @@ package app.podhub.data
 import android.content.Context
 import android.net.Uri
 import android.text.Html
+import android.util.Log
+import app.podhub.crypto.Vault
 import app.podhub.PodHubApp
 import app.podhub.download.DownloadWorker
 import app.podhub.download.YoutubeAuth
@@ -16,6 +18,8 @@ import app.podhub.feed.ParsedFeed
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -53,7 +57,7 @@ class Repository(private val context: Context, val db: AppDatabase) {
         private val YT_CHANNEL_ID = Regex("""youtube\.com/channel/(UC[\w-]{22})""")
 
         fun authHeader(p: Podcast): String? =
-            if (!p.username.isNullOrBlank()) Credentials.basic(p.username, p.password.orEmpty()) else null
+            if (!p.username.isNullOrBlank()) Credentials.basic(p.username, Vault.open(p.password).orEmpty()) else null
 
         fun isVirtual(p: Podcast) = p.feedUrl.startsWith("podhub://")
     }
@@ -73,7 +77,7 @@ class Repository(private val context: Context, val db: AppDatabase) {
             if (type == SourceType.WEB) return@withContext addWeb(url)
             db.podcasts().byUrl(url)?.let { return@withContext it.id }
             val probe = Podcast(type = type, title = "", feedUrl = url,
-                username = user?.takeIf { it.isNotBlank() }, password = pass?.takeIf { it.isNotBlank() })
+                username = user?.takeIf { it.isNotBlank() }, password = Vault.seal(pass?.takeIf { it.isNotBlank() }))
             val feed = try {
                 fetchFeed(probe)
             } catch (e: Exception) {
@@ -172,13 +176,15 @@ class Repository(private val context: Context, val db: AppDatabase) {
      */
     private suspend fun fetchMembersOnly(feedUrl: String): List<ParsedEpisode> {
         val channelId = Regex("""channel_id=(UC[\w-]{22})""").find(feedUrl)?.groupValues?.get(1) ?: return emptyList()
-        val cookies = YoutubeAuth.cookieFile(context) ?: return emptyList()
-        return runCatching {
-            val json = ytdlpJson("https://www.youtube.com/playlist?list=UUMO${channelId.substring(2)}", cookies)
-            json.toFeed("").episodes
-                .filter { it.guid.length == 11 } // même guid que le flux Atom : pas de doublon
-                .map { it.copy(title = "🔒 " + it.title, imageUrl = "https://i.ytimg.com/vi/${it.guid}/hqdefault.jpg") }
-        }.getOrElse { emptyList() } // pas membre de cette chaîne : rien à ajouter
+        return YoutubeAuth.withCookieFile(context) { cookies ->
+            if (cookies == null) return@withCookieFile emptyList()
+            runCatching {
+                val json = ytdlpJson("https://www.youtube.com/playlist?list=UUMO${channelId.substring(2)}", cookies)
+                json.toFeed("").episodes
+                    .filter { it.guid.length == 11 } // même guid que le flux Atom : pas de doublon
+                    .map { it.copy(title = "🔒 " + it.title, imageUrl = "https://i.ytimg.com/vi/${it.guid}/hqdefault.jpg") }
+            }.getOrElse { emptyList() } // pas membre de cette chaîne : rien à ajouter
+        }
     }
 
     // ---------- Autres sites vidéo (yt-dlp : Dailymotion, Vimeo, Twitch, SoundCloud, Rumble…) ----------
@@ -376,6 +382,53 @@ class Repository(private val context: Context, val db: AppDatabase) {
         db.episodes().clearDownload(e.id)
     }
 
-    fun downloadDir(): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "episodes").apply { mkdirs() }
+    // ---------- Stockage et chiffrement ----------
+
+    /** Espace privé de l'appli : invisible en USB et pour les gestionnaires de fichiers. */
+    fun downloadDir(): File = File(context.filesDir, "episodes").apply { mkdirs() }
+
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var encryptDownloads: Boolean
+        get() = prefs.getBoolean("encryptDownloads", true)
+        set(value) = prefs.edit().putBoolean("encryptDownloads", value).apply()
+
+    /** Fichier tout juste téléchargé => chiffré si le réglage est actif. */
+    fun storeDownloaded(file: File): File =
+        if (encryptDownloads) File(file.path + Vault.ENCRYPTED_EXT).also { Vault.encryptFile(file, it) } else file
+
+    /**
+     * Remet les fichiers en ordre : déplace ceux des anciennes versions (stockage externe) dans
+     * l'espace privé, les chiffre ou déchiffre selon le réglage, et chiffre les anciens mots de passe.
+     * Sans risque à relancer : ne touche qu'à ce qui n'est pas déjà dans l'état voulu.
+     */
+    suspend fun reconcileStorage() = withContext(Dispatchers.IO) { storageLock.withLock {
+        YoutubeAuth.migrate(context)
+        db.podcasts().all().filter { it.password != null && !Vault.isSealed(it.password) }.forEach {
+            db.podcasts().update(it.copy(password = Vault.seal(it.password)))
+        }
+        val dir = downloadDir()
+        val encrypt = encryptDownloads
+        for (e in db.episodes().downloaded()) {
+            runCatching {
+                var f = File(e.localPath!!)
+                if (!f.exists()) { db.episodes().clearDownload(e.id); return@runCatching }
+                if (f.parentFile != dir) {
+                    val moved = File(dir, f.name)
+                    if (!f.renameTo(moved)) { f.copyTo(moved, overwrite = true); f.delete() }
+                    f = moved
+                }
+                f = when {
+                    encrypt && !Vault.isEncrypted(f) -> File(f.path + Vault.ENCRYPTED_EXT).also { Vault.encryptFile(f, it) }
+                    !encrypt && Vault.isEncrypted(f) -> File(f.path.removeSuffix(Vault.ENCRYPTED_EXT)).also { Vault.decryptFile(f, it) }
+                    else -> f
+                }
+                if (f.path != e.localPath) db.episodes().setDownloaded(e.id, f.path)
+            }.onFailure { Log.w("PodHub", "Migration du fichier de l'épisode ${e.id} impossible", it) }
+        }
+        // Ancien dossier externe vidé => supprimé.
+        context.getExternalFilesDir(null)?.let { File(it, "episodes") }?.takeIf { it.list().isNullOrEmpty() }?.delete()
+    } }
+
+    private val storageLock = Mutex()
 }
